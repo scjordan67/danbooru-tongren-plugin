@@ -60,10 +60,24 @@ api_timeout       = 20.0
 prefer_size       = "large" # original / large / preview
 show_caption      = true    # 图片前是否附作品信息
 
+[network]
+api_base_url = "https://danbooru.donmai.us"  # 可改成镜像
+proxy        = ""   # 例：http://127.0.0.1:7890 或 socks5://127.0.0.1:1080
+image_proxy  = ""   # 例：cdn.donmai.us；仅替换图片主机
+
 [auth]
 login   = ""   # 可选：Danbooru 用户名
 api_key = ""   # 可选：Danbooru API Key
 ```
+
+### 遇到 HTTP 403 怎么办
+
+Danbooru 走 Cloudflare，对部分 IP（尤其是国内运营商 / 云服务器）会直接 403。解决方式有三：
+
+1. **配代理**：在 `[network]` 下把 `proxy` 设为你的本机代理，例如 `http://127.0.0.1:7890`。API 请求与图片下载都会经过它。
+2. **换镜像**：如果你有 Danbooru 反向代理站，把 `api_base_url` 改成它即可。
+3. **走自己的图片反代**：有些 CDN 只反代图片不反代 API，这时 `api_base_url` 保持官方，但 `image_proxy` 填你自己的图片反代主机（只替换域名，保留原始路径）。
+
 
 ### 关于匿名 vs. 登录
 

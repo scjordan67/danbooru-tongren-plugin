@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "name": "同人图 (Danbooru)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "调用 Danbooru API 搜索并发送同人图。支持 /tongren 与 /tr 命令（中文或英文 tag，中文自动 LLM 翻译），也可由麦麦在对话中自行判断是否搜图。三档 rating 开关 safe / questionable / explicit，默认仅 safe，R18 默认关闭。可选配置 Danbooru login + api_key 以突破匿名 2-tag 限制并访问 R18 资源。",
   "author": {
     "name": "Shao Chi"

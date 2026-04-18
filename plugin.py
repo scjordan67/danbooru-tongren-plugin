@@ -50,10 +50,12 @@ logger = logging.getLogger(__name__)
 # 常量
 # ============================================================
 
-DANBOORU_BASE      = "https://danbooru.donmai.us"
-DANBOORU_POSTS_URL = f"{DANBOORU_BASE}/posts.json"
+DANBOORU_BASE_DEFAULT = "https://danbooru.donmai.us"
 
-DEFAULT_UA = "MaiBot-Tongren-Plugin/1.0"
+DEFAULT_UA = (
+    "Mozilla/5.0 (compatible; MaiBot-Tongren-Plugin/1.0; "
+    "+https://github.com/scjordan67/danbooru-tongren-plugin)"
+)
 
 RATING_LABEL = {
     "g": "general 一般",
@@ -107,6 +109,7 @@ async def danbooru_search(
     client: httpx.AsyncClient,
     tags: List[str],
     *,
+    base_url: str,
     limit: int = 20,
     login: Optional[str] = None,
     api_key: Optional[str] = None,
@@ -123,8 +126,9 @@ async def danbooru_search(
         params["login"]   = login
         params["api_key"] = api_key
 
+    url = base_url.rstrip("/") + "/posts.json"
     resp = await client.get(
-        DANBOORU_POSTS_URL,
+        url,
         params=params,
         headers={"User-Agent": DEFAULT_UA, "Accept": "application/json"},
     )
@@ -137,14 +141,41 @@ async def danbooru_search(
     return data
 
 
-async def download_image(client: httpx.AsyncClient, url: str) -> Optional[str]:
-    """下载 URL 并转为 base64 字符串。"""
+def apply_image_proxy(url: str, image_proxy: Optional[str]) -> str:
+    """把图片原始 URL 的主机替换成 image_proxy 中的主机（若配置）。"""
+    if not url or not image_proxy:
+        return url
     try:
+        from urllib.parse import urlparse, urlunparse
+        proxy_parsed = urlparse(image_proxy if "://" in image_proxy else f"https://{image_proxy}")
+        orig_parsed  = urlparse(url)
+        return urlunparse((
+            proxy_parsed.scheme or orig_parsed.scheme,
+            proxy_parsed.netloc or proxy_parsed.path,
+            orig_parsed.path,
+            orig_parsed.params,
+            orig_parsed.query,
+            orig_parsed.fragment,
+        ))
+    except Exception:
+        return url
+
+
+async def download_image(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    referer: str,
+    image_proxy: Optional[str] = None,
+) -> Optional[str]:
+    """下载 URL 并转为 base64 字符串。支持通过 image_proxy 替换主机。"""
+    try:
+        fetch_url = apply_image_proxy(url, image_proxy)
         resp = await client.get(
-            url,
+            fetch_url,
             headers={
                 "User-Agent": DEFAULT_UA,
-                "Referer":    DANBOORU_BASE,
+                "Referer":    referer,
             },
         )
         resp.raise_for_status()
@@ -168,7 +199,7 @@ def pick_image_url(post: dict, prefer: str = "large") -> Optional[str]:
     return None
 
 
-def format_post_caption(post: dict) -> str:
+def format_post_caption(post: dict, base_url: str) -> str:
     """将 Danbooru post 元数据拼成展示文本。"""
     pid     = post.get("id")
     rating  = post.get("rating", "?")
@@ -190,7 +221,7 @@ def format_post_caption(post: dict) -> str:
         lines.append(f"📐 尺寸：{w} × {h}")
     if src:
         lines.append(f"🔗 源站：{src}")
-    lines.append(f"🌐 详情：{DANBOORU_BASE}/posts/{pid}")
+    lines.append(f"🌐 详情：{base_url.rstrip('/')}/posts/{pid}")
     return "\n".join(lines)
 
 
@@ -399,21 +430,46 @@ async def perform_search(
     api_timeout  = float(get_config("features.api_timeout", 20.0))
     show_caption = bool(get_config("features.show_caption", True))
 
-    async with httpx.AsyncClient(timeout=api_timeout) as client:
+    # 网络选项
+    base_url    = str(get_config("network.api_base_url", DANBOORU_BASE_DEFAULT)).strip() or DANBOORU_BASE_DEFAULT
+    proxy_raw   = str(get_config("network.proxy", "") or "").strip()
+    image_proxy = str(get_config("network.image_proxy", "") or "").strip() or None
+    client_kwargs: Dict[str, object] = {"timeout": api_timeout, "follow_redirects": True}
+    if proxy_raw:
+        # httpx 0.26+ 用 proxy=...；旧版本用 proxies={"all://": ...}
+        try:
+            client_kwargs["proxy"] = proxy_raw
+        except Exception:
+            client_kwargs["proxies"] = {"all://": proxy_raw}
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
         try:
             posts = await danbooru_search(
                 client,
                 search_tags,
+                base_url=base_url,
                 limit=max(count * 4, 20),
                 login=login,
                 api_key=api_key,
                 random_order=True,
             )
         except httpx.HTTPStatusError as e:
-            await sender.send_text(f"❌ Danbooru 返回错误：HTTP {e.response.status_code}")
-            return False, f"http {e.response.status_code}"
+            code = e.response.status_code
+            hint = ""
+            if code == 403:
+                hint = (
+                    "\n💡 403 通常是 Danbooru 的 Cloudflare 拦截了你所在的网络。"
+                    "可在 config.toml 的 [network] 段设置 proxy（如 "
+                    "http://127.0.0.1:7890），或改用镜像站的 api_base_url。"
+                )
+            elif code == 422:
+                hint = "\n💡 422 多半是 tag 太多触发匿名限制，或者 tag 拼写有误。"
+            elif code == 429:
+                hint = "\n💡 429 触发限流，稍等一会再试或加长 cooldown_seconds。"
+            await sender.send_text(f"❌ Danbooru 返回错误：HTTP {code}{hint}")
+            return False, f"http {code}"
         except httpx.TimeoutException:
-            await sender.send_text("❌ Danbooru 请求超时，请稍后重试。")
+            await sender.send_text("❌ Danbooru 请求超时，请检查网络或 [network] 里的 proxy 配置。")
             return False, "timeout"
         except Exception as exc:
             await sender.send_text(f"❌ 请求 Danbooru 失败：{exc}")
@@ -436,13 +492,13 @@ async def perform_search(
             if not url:
                 fail += 1
                 continue
-            b64 = await download_image(client, url)
+            b64 = await download_image(client, url, referer=base_url, image_proxy=image_proxy)
             if not b64:
                 fail += 1
                 continue
             if show_caption:
                 try:
-                    await sender.send_text(format_post_caption(post))
+                    await sender.send_text(format_post_caption(post, base_url))
                 except Exception:
                     pass
             ok = False
@@ -651,6 +707,7 @@ class TongrenPlugin(BasePlugin):
     config_section_descriptions = {
         "plugin":   "插件基本设置",
         "features": "搜图行为（rating、数量、冷却、图片偏好等）",
+        "network":  "网络选项：代理 / 镜像站 / 图片反代（国内用户遇到 403 必看）",
         "auth":     "Danbooru 账号凭证（可选，填写后可突破匿名限制）",
     }
 
@@ -710,6 +767,23 @@ class TongrenPlugin(BasePlugin):
             "show_caption": ConfigField(
                 type=bool, default=True,
                 description="发送图片前是否附上作品信息（作者、角色、分级、链接）",
+            ),
+        },
+        "network": {
+            "api_base_url": ConfigField(
+                type=str, default="https://danbooru.donmai.us",
+                description="Danbooru API 根地址；如有反代或镜像可改此项",
+                example="https://danbooru.donmai.us",
+            ),
+            "proxy": ConfigField(
+                type=str, default="",
+                description="HTTP/SOCKS 代理地址（为空 = 直连）。示例：http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
+                example="",
+            ),
+            "image_proxy": ConfigField(
+                type=str, default="",
+                description="图片反代主机。留空 = 直接走 Danbooru 原图域名；填写后图片 URL 的主机会被替换（保留路径和参数）。示例：cdn.donmai.us 或 你自己的反代域名",
+                example="",
             ),
         },
         "auth": {

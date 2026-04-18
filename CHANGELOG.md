@@ -2,6 +2,21 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## [1.1.0] - 2026-04-18
+
+### Added
+
+- 新增 `[network]` 配置段：
+  - `api_base_url`：可切到 Danbooru 反代 / 镜像
+  - `proxy`：HTTP / SOCKS 代理（API + 图片下载都经此）
+  - `image_proxy`：仅替换图片 URL 的主机，保留路径
+- HTTP 403 / 422 / 429 错误时给出针对性排障提示
+- User-Agent 改为遵循 Danbooru 推荐格式（Mozilla/5.0 + 项目链接）
+
+### Fixed
+
+- 国内用户被 Cloudflare 阻断导致 HTTP 403 的常见场景，现可通过配置代理或镜像绕过
+
 ## [1.0.0] - 2026-04-18
 
 ### Added
